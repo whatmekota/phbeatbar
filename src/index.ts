@@ -129,6 +129,8 @@ export default function activate(ctx: PluginContext) {
     for (const [k, want] of Object.entries(lookChanges(prev, v)))
       ctx.settings.set(k, want)
     refresh()
+    if (readConfig(v).visible !== readConfig(prev).visible)
+      registerToggle()
     if (v.minStroke !== prev.minStroke)
       turns = strokeTurns()
     if (!cfg.tick)
@@ -149,13 +151,18 @@ export default function activate(ctx: PluginContext) {
       ctx.settings.set('visible', on)
       values = { ...values, visible: on }
       refresh()
+      registerToggle()
       const nothing = on && turns.length < 2 && !(cfg.generated && tracker.ready())
       ctx.ui.toast(on ? 'Beat bar on' : 'Beat bar off', nothing ? { detail: 'It shows once a stroke script is loaded, or generated motion runs.' } : undefined)
     },
   }
   // playhound takes the first free key of the list itself.
   const key = TOGGLE_KEYS.find(k => ctx.commands.keyFree(k)) ?? null
-  ctx.commands.register({ ...toggle, kbd: TOGGLE_KEYS })
+  /** Again on every change, so a button for it on the player (playhound 2.3.4) shows whether it's on. */
+  function registerToggle() {
+    ctx.commands.register({ ...toggle, kbd: TOGGLE_KEYS, pressed: readConfig(values).visible })
+  }
+  registerToggle()
   ctx.commands.register({ id: 'preview', title: 'Hear the beat bar\'s metronome sound', hint: 'Four beats of the sound picked in its settings', icon: SOUND_ICON, run: preview })
   ctx.ui.settings(FIELDS.map(f => f.key === 'visible'
     ? { ...f, hint: key ? `Also ${key}, or "Show or hide the beat bar" in the command palette (Ctrl K).` : 'Also "Show or hide the beat bar" in the command palette (Ctrl K).' }

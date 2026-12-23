@@ -40,6 +40,10 @@ const GUIDE_SHARE = 2 / 3
 const END_GRACE_MS = 2000
 /** How often the bar's place is checked against the player's bars, ms. */
 const PLACE_EVERY_MS = 150
+/** With nothing to follow, how often it looks for something, ms (the frames rest meanwhile). */
+const REST_MS = 250
+/** After the stroke axis last moved, how long the frames keep running for the tracker to see it turn, ms. */
+const AXIS_AWAKE_MS = 1500
 
 /** Keys to try for the toggle, in order; the first one free is taken. */
 const TOGGLE_KEYS = ['Shift+B', 'Alt+B', 'Alt+Shift+B']
@@ -97,14 +101,38 @@ export default function activate(ctx: PluginContext) {
     offsetMs = axis?.offsetMs ?? 0
     version++
   }
+  /**
+   * The frames run only while there is something to draw or to watch (see
+   * the frame loop). Anything that can bring a source back calls this, so
+   * the bar is there on the very next frame, not at the next slow look.
+   */
+  let wake: (() => void) | null = null
   takeScripts(ctx.scripts.current())
-  ctx.scripts.onChange(takeScripts)
+  ctx.scripts.onChange((s) => {
+    takeScripts(s)
+    wake?.()
+  })
 
   let player: PlayerSnapshot = ctx.player.state()
   ctx.player.onChange((s) => {
     player = s
     version++
+    wake?.()
   })
+
+  /** When the stroke axis last moved (generated motion starting shows here first). */
+  let axisAt = -Infinity
+  try {
+    ctx.motion.onAxis?.((axis) => {
+      if (axis !== 'L0')
+        return
+      axisAt = performance.now()
+      wake?.()
+    })
+  }
+  catch {
+    // No such call on this playhound: the slow look finds the motion instead.
+  }
 
   const tracker = createReadoutTracker()
   const metronome = createMetronome()
@@ -139,6 +167,7 @@ export default function activate(ctx: PluginContext) {
       clearTimeout(previewTimer)
       previewTimer = setTimeout(preview, 250)
     }
+    wake?.()
   })
 
   const toggle = {
@@ -152,6 +181,7 @@ export default function activate(ctx: PluginContext) {
       values = { ...values, visible: on }
       refresh()
       registerToggle()
+      wake?.()
       const nothing = on && turns.length < 2 && !(cfg.generated && tracker.ready())
       ctx.ui.toast(on ? 'Beat bar on' : 'Beat bar off', nothing ? { detail: 'It shows once a stroke script is loaded, or generated motion runs.' } : undefined)
     },
@@ -177,9 +207,10 @@ export default function activate(ctx: PluginContext) {
     const canvas = document.createElement('canvas')
     box.append(canvas)
     el.append(box)
-    const g = canvas.getContext('2d')
-    if (!g)
+    const pen = canvas.getContext('2d')
+    if (!pen)
       return () => box.remove()
+    const g: CanvasRenderingContext2D = pen
 
     let palette = readPalette()
     const repaint = () => {
@@ -286,8 +317,35 @@ export default function activate(ctx: PluginContext) {
       }
     }
 
-    let raf = requestAnimationFrame(function frame(ms) {
-      raf = requestAnimationFrame(frame)
+    // The frames rest when there is nothing for them: stopped while the bar
+    // is switched off, and a look every REST_MS while it is on with nothing
+    // to follow (no script, the generator still). wake() ends either at
+    // once; it is called for a setting, a script, the player and the stroke
+    // axis moving.
+    /** The frame asked for, 0 when none is. */
+    let raf = 0
+    let resting: ReturnType<typeof setTimeout> | undefined
+    const again = () => {
+      if (!raf)
+        raf = requestAnimationFrame(frame)
+    }
+    function rest() {
+      if (raf || resting !== undefined)
+        return
+      resting = setTimeout(() => {
+        resting = undefined
+        again()
+      }, REST_MS)
+    }
+    const wakeNow = () => {
+      clearTimeout(resting)
+      resting = undefined
+      again()
+    }
+    wake = wakeNow
+
+    function frame(ms: number) {
+      raf = 0
       place(ms, placedVersion !== version)
       placedVersion = version
 
@@ -311,6 +369,12 @@ export default function activate(ctx: PluginContext) {
       if (!source && shown)
         tracker.reset()
       show(!!source)
+      // A generator that strokes, or an axis that just moved, is watched frame by frame until the tracker has it.
+      const watching = !!readout && (readout.phase !== null || ms - axisAt < AXIS_AWAKE_MS)
+      if (cfg.visible && (source || holding || watching))
+        again()
+      else if (cfg.visible)
+        rest()
       if (!source || rect.w < 8 || rect.h < 8) {
         lastPhase = Number.NaN
         return
@@ -424,9 +488,13 @@ export default function activate(ctx: PluginContext) {
         drawGuide(g, { ...base, path, posNow })
       else
         drawMeter(g, { ...base, hit: cfg.hit, shape: cfg.shape, sizeByDepth: cfg.sizeByDepth, ring: cfg.ring, strip: cfg.strip, label: cfg.label, full: rect.full })
-    })
+    }
+    again()
 
     return () => {
+      if (wake === wakeNow)
+        wake = null
+      clearTimeout(resting)
       cancelAnimationFrame(raf)
       ro.disconnect()
       unPicture()

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2
+
+- **The bar rests when it has nothing to show.** Switched off, it does no work at all; switched on with no script and no generated motion, it looks four times a second instead of on every frame. It is back on the next frame when you switch it on, a script loads, the video changes or the stroke starts moving, so the first beat is where it was.
+
 ## 0.3.1
 
 - **A button on the player**: with playhound 2.3.4 you can put **Show or hide the beat bar** on the bottom bar or the phone's strip over the video (Settings → Player controls), and it lights up while the bar shows.
